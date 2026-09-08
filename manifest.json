@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "andersdosen.imdbsearch",
   "name": "IMDb Search",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Anders Døsen",
   "license": "MIT",
-  "description": "Search movies and TV shows and get a ready-made Title (Year) [imdbid-ttXXXXXXX] folder name",
+  "description": "Search movies and TV shows and get a ready-made `Title (Year) [imdbid-ttXXXXXXX]` folder name — the folder syntax most media libraries expect. No API key, no signup, no configuration.",
   "languages": ["en", "nb", "de", "fr", "es", "pt", "sv", "it", "fi"],
   "kinds": [
     "bar-widget"
