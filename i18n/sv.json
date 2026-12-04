@@ -1,0 +1,22 @@
+{
+  "barTooltip": "IMDb-sökning",
+  "searchPlaceholder": "Sök efter filmer och TV-serier…",
+  "minChars": "Skriv minst 2 tecken",
+  "searching": "Söker…",
+  "noResults": "Inga träffar",
+  "searchFailed": "Sökningen misslyckades — kontrollera din anslutning",
+  "hint": "Vänsterklick / Enter: öppna på IMDb\nHögerklick / Mellanslag: kopiera mappnamn\n↓ / ↑: välj ett resultat\nEsc: stäng panelen",
+  "copied": "Mappnamn kopierat.",
+  "moreResults": "Öppna sökresultat på IMDb.com",
+  "shortcutsTooltip": "Visa genvägar",
+  "hideShortcutsTooltip": "Dölj genvägar",
+  "typeMovie": "Film",
+  "typeTvSeries": "TV-serie",
+  "typeTvMiniSeries": "Miniserie",
+  "typeTvMovie": "TV-film",
+  "typeTvSpecial": "TV-special",
+  "typeTvEpisode": "Avsnitt",
+  "typeShort": "Kortfilm",
+  "typeVideo": "Video",
+  "typeVideoGame": "TV-spel"
+}

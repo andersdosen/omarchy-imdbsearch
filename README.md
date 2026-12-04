@@ -55,14 +55,15 @@ rest of the characters that aren't valid on a filesystem
 
 ## Language
 
-The UI follows your system language automatically (via `Qt.locale()`).
-Currently translated: English, Norwegian Bokmål (`nb`), German (`de`),
-French (`fr`), Spanish (`es`), Portuguese (`pt`), Swedish (`sv`), Italian
-(`it`), and Finnish (`fi`). Any string not yet translated in your
-language falls back to English. To add a language, add a
-`languages.<code>` entry to [`Strings.js`](Strings.js) with the same
-keys as `en` — see the comment at the top of that file. Pull requests
-adding new languages are welcome.
+The UI follows your Omarchy language setting (**Setup > Language**) live
+without restarting the shell, via `Commons.Translations` and JSON catalogs
+under [`i18n/`](i18n/). Currently translated: English (`en`), Norwegian
+(`no`), German (`de`), French (`fr`), Spanish (`es`), Portuguese (`pt`),
+Swedish (`sv`), Italian (`it`), and Finnish (`fi`). Any string missing from
+a catalog falls back to its base language and then to English. To add a
+language, add an `i18n/<code>.json` file with the same keys as
+[`i18n/en.json`](i18n/en.json). Pull requests adding new languages are
+welcome.
 
 The `de`, `fr`, `es`, `pt`, `sv`, `it`, and `fi` translations are
 AI-generated and haven't been reviewed by a native speaker, so wording

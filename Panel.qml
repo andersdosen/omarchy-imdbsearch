@@ -2,8 +2,8 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
-import "Strings.js" as Strings
 
 // Search IMDb's own (unofficial, keyless) suggestion endpoint for movies/TV
 // shows and show the top 5 results with poster, title/year, and a
@@ -20,9 +20,8 @@ Panel {
   readonly property string icon: "" // nf-fa-film
 
   property string query: ""
-  property var results: []
   property bool searching: false
-  property string errorText: ""
+  property string errorKey: ""
   // Keyboard-selected row, -1 = none (plain typing). Down/Up move it;
   // Enter/Space act on it and are otherwise left alone so they keep
   // working as literal input.
@@ -30,6 +29,35 @@ Panel {
 
   // Click-to-reveal shortcuts hint, toggled by the help button.
   property bool showHelp: false
+
+  Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  component PlainText: Text {
+    textFormat: Text.PlainText
+  }
+
+  // ListModel updated in place so Repeater reuses existing ResultRow
+  // delegates across searches instead of destroying and reloading posters
+  // for unchanged imdbIDs while refining a query.
+  ListModel {
+    id: resultsModel
+  }
+
+  function updateResults(mapped) {
+    while (resultsModel.count > mapped.length) {
+      resultsModel.remove(resultsModel.count - 1)
+    }
+    for (var i = 0; i < mapped.length; i++) {
+      if (i < resultsModel.count) {
+        resultsModel.set(i, mapped[i])
+      } else {
+        resultsModel.append(mapped[i])
+      }
+    }
+  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -56,11 +84,57 @@ Panel {
     return m ? m[0] : ""
   }
 
+  // Normalize search input: trim whitespace, and if the user pasted an IMDb
+  // title URL (including mobile or localized /de/title/... URLs), extract
+  // its tt-ID so the suggest endpoint resolves it directly.
+  function normalizeQuery(raw) {
+    var q = String(raw || "").replace(/^\s+|\s+$/g, "")
+    var urlMatch = q.match(/(?:https?:\/\/)?(?:(?:www|m)\.)?imdb\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?title\/(tt\d+)/i)
+    if (urlMatch) return urlMatch[1].toLowerCase()
+    return q
+  }
+
+  function clampText(value, maxLen) {
+    var s = String(value || "")
+    return s.length > maxLen ? s.slice(0, maxLen) : s
+  }
+
+  function mediaTypeKey(qid, q) {
+    var keyMap = {
+      "movie": "typeMovie",
+      "feature": "typeMovie",
+      "tvseries": "typeTvSeries",
+      "tv series": "typeTvSeries",
+      "tvminiseries": "typeTvMiniSeries",
+      "tv mini-series": "typeTvMiniSeries",
+      "tvmovie": "typeTvMovie",
+      "tv movie": "typeTvMovie",
+      "tvspecial": "typeTvSpecial",
+      "tv special": "typeTvSpecial",
+      "tvepisode": "typeTvEpisode",
+      "tv episode": "typeTvEpisode",
+      "short": "typeShort",
+      "tvshort": "typeShort",
+      "video": "typeVideo",
+      "videogame": "typeVideoGame",
+      "video game": "typeVideoGame"
+    }
+    var normQid = String(qid || "").toLowerCase()
+    if (keyMap[normQid]) return keyMap[normQid]
+    var normQ = String(q || "").toLowerCase()
+    if (keyMap[normQ]) return keyMap[normQ]
+    return ""
+  }
+
   function folderName(item) {
     if (!item) return ""
-    var year = root.startYear(item.Year)
-    var title = root.sanitizeTitle(item.Title)
-    return title + (year ? " (" + year + ")" : "") + " [imdbid-" + item.imdbID + "]"
+    var parts = []
+    var title = root.sanitizeTitle(item.title)
+    if (title) parts.push(title)
+    var year = root.startYear(item.year)
+    if (year) parts.push("(" + year + ")")
+    parts.push("[imdbid-" + item.imdbID + "]")
+    return parts.join(" ")
   }
 
   function imdbUrl(item) {
@@ -73,7 +147,7 @@ Panel {
   }
 
   function imdbSearchUrl() {
-    return "https://www.imdb.com/find/?q=" + encodeURIComponent(root.query.replace(/^\s+|\s+$/g, ""))
+    return "https://www.imdb.com/find/?q=" + encodeURIComponent(root.normalizeQuery(root.query))
   }
 
   function openMoreResults() {
@@ -88,7 +162,7 @@ Panel {
 
   function copyFolderName(item) {
     if (!item) return
-    Util.execDetached("printf %s " + Util.shellQuote(root.folderName(item)) + " | wl-copy")
+    Util.execArgv(["wl-copy", "--trim-newline", "--", root.folderName(item)])
     root.copiedImdbId = item.imdbID
     copiedTimer.restart()
   }
@@ -117,7 +191,7 @@ Panel {
   // Only ever called after isTrustedPosterUrl() has confirmed the marker
   // is present, so this always succeeds in bounding the image.
   function thumbUrl(url) {
-    return String(url || "").replace("._V1_.", "._V1_UX140_.")
+    return String(url || "").replace(/\._V1_\./i, "._V1_UX140_.")
   }
 
   // ---------- poster fetching ----------
@@ -129,10 +203,15 @@ Panel {
   // of its own. Posters are instead pulled through fetch-poster, a
   // helper that enforces all of that, into a small local cache; only the
   // resulting local file ever reaches Image.source.
+  function resolvedLocalPath(rel) {
+    var raw = Qt.resolvedUrl(rel).toString().replace(/^file:\/\//, "")
+    try { return decodeURIComponent(raw) } catch (e) { return raw }
+  }
+
   readonly property string cacheHome: Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")
   readonly property string posterCacheDir: root.cacheHome + "/omarchy-imdbsearch/posters"
-  readonly property string fetchPosterHelper: Qt.resolvedUrl("fetch-poster").toString().replace(/^file:\/\//, "")
-  readonly property string fetchSuggestHelper: Qt.resolvedUrl("fetch-suggest").toString().replace(/^file:\/\//, "")
+  readonly property string fetchPosterHelper: root.resolvedLocalPath("fetch-poster")
+  readonly property string fetchSuggestHelper: root.resolvedLocalPath("fetch-suggest")
 
   // root.results is a plain array, so every completed search rebuilds
   // every ResultRow delegate from scratch (Repeater can't diff a plain
@@ -147,12 +226,6 @@ Panel {
     return root.posterCacheDir + "/" + String(imdbID || "") + ".jpg"
   }
 
-  Process {
-    id: posterCacheDirProc
-    command: ["mkdir", "-p", root.posterCacheDir]
-  }
-  Component.onCompleted: posterCacheDirProc.running = true
-
   // ---------- keyboard selection ----------
 
   // delta +1/-1. From "none" (plain typing), Down lands on the first
@@ -161,8 +234,8 @@ Panel {
   // direction. Down past the button, or Up past the first result, wraps
   // back to "none".
   function moveSelection(delta) {
-    if (root.results.length === 0) return
-    var buttonIndex = root.results.length
+    if (root.searching || resultsModel.count === 0) return
+    var buttonIndex = resultsModel.count
     if (root.selectedIndex < 0) {
       root.selectedIndex = delta > 0 ? 0 : buttonIndex
       return
@@ -172,11 +245,11 @@ Panel {
     root.selectedIndex = next
   }
 
-  readonly property bool moreResultsSelected: root.results.length > 0 && root.selectedIndex === root.results.length
+  readonly property bool moreResultsSelected: !root.searching && resultsModel.count > 0 && root.selectedIndex === resultsModel.count
 
   function selectedResult() {
-    return root.selectedIndex >= 0 && root.selectedIndex < root.results.length
-      ? root.results[root.selectedIndex] : null
+    return !root.searching && root.selectedIndex >= 0 && root.selectedIndex < resultsModel.count
+      ? resultsModel.get(root.selectedIndex) : null
   }
 
   // ---------- searching ----------
@@ -196,13 +269,13 @@ Panel {
   }
 
   function runSearch() {
-    var q = root.query.replace(/^\s+|\s+$/g, "")
+    var q = root.normalizeQuery(root.query)
     root.pendingQuery = q
     if (q.length < 2) {
       searchProc.running = false
       root.searching = false
-      root.results = []
-      root.errorText = ""
+      resultsModel.clear()
+      root.errorKey = ""
       root.selectedIndex = -1
       return
     }
@@ -212,7 +285,8 @@ Panel {
   function startSearch() {
     root.activeQuery = root.pendingQuery
     root.searching = true
-    root.errorText = ""
+    root.errorKey = ""
+    root.selectedIndex = -1
     // The path segment ahead of the filename is IMDb's own sharding scheme
     // (normally the query's first character) but the CDN serves identical
     // content regardless of what's there, so a constant "_" works for any
@@ -224,8 +298,22 @@ Panel {
     // the regex/JSONP-unwrap/JSON.parse below only ever runs over a small,
     // validated body. See fetch-poster for the same pattern applied to
     // poster downloads.
+    searchProc.streamDone = false
+    searchProc.procExited = false
     searchProc.command = [root.fetchSuggestHelper, url]
     searchProc.running = true
+  }
+
+  function maybeStartPendingSearch() {
+    if (!searchProc.streamDone || !searchProc.procExited) return
+    if (!root.opened) return
+    if (root.pendingQuery.length >= 2 && root.activeQuery !== root.pendingQuery) {
+      Qt.callLater(function() {
+        if (root.opened && !searchProc.running && root.pendingQuery.length >= 2 && root.activeQuery !== root.pendingQuery) {
+          root.startSearch()
+        }
+      })
+    }
   }
 
   Timer {
@@ -236,12 +324,20 @@ Panel {
 
   Process {
     id: searchProc
+    property bool streamDone: false
+    property bool procExited: false
+    onExited: {
+      searchProc.procExited = true
+      root.maybeStartPendingSearch()
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.searching = false
+        searchProc.streamDone = true
+        if (!root.opened) return
         var forCurrentQuery = root.activeQuery === root.pendingQuery
         if (forCurrentQuery) {
+          root.searching = false
           root.selectedIndex = -1
           var raw = String(text || "").trim()
           try {
@@ -258,21 +354,24 @@ Panel {
               // people ("nm..."), companies, and franchises ("in...") mixed
               // into the same list.
               if (!e || !/^tt\d+$/.test(String(e.id || ""))) continue
+              var mtKey = root.mediaTypeKey(e.qid, e.q)
               mapped.push({
-                Title: String(e.l || ""),
-                Year: e.y ? String(e.y) : "",
+                title: root.clampText(e.l, 256),
+                year: e.y ? root.clampText(e.y, 16) : "",
                 imdbID: String(e.id),
-                Poster: e.i && e.i[0] && root.isTrustedPosterUrl(e.i[0]) ? root.thumbUrl(e.i[0]) : "N/A"
+                posterUrl: e.i && e.i[0] && root.isTrustedPosterUrl(e.i[0]) ? root.thumbUrl(e.i[0]) : "N/A",
+                mediaTypeKey: mtKey,
+                mediaTypeFallback: mtKey ? "" : root.clampText(e.q, 64)
               })
             }
-            root.results = mapped
-            root.errorText = mapped.length === 0 ? Strings.t("noResults") : ""
+            root.updateResults(mapped)
+            root.errorKey = mapped.length === 0 ? "noResults" : ""
           } catch (e) {
-            root.results = []
-            root.errorText = Strings.t("searchFailed")
+            resultsModel.clear()
+            root.errorKey = "searchFailed"
           }
         } else if (root.pendingQuery.length >= 2) {
-          root.startSearch()
+          root.maybeStartPendingSearch()
         }
         // else: the field dropped below 2 chars while this was in flight —
         // runSearch() already cleared results/errorText for that case.
@@ -290,8 +389,8 @@ Panel {
       root.query = ""
       root.pendingQuery = ""
       root.activeQuery = ""
-      root.results = []
-      root.errorText = ""
+      resultsModel.clear()
+      root.errorKey = ""
       root.copiedImdbId = ""
       root.selectedIndex = -1
       root.showHelp = false
@@ -310,7 +409,7 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: root.icon
-    tooltipText: Strings.t("barTooltip")
+    tooltipText: strings.t("barTooltip")
     onPressed: function(b) { root.toggle() }
   }
 
@@ -350,7 +449,7 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(8)
 
-            Text {
+            PlainText {
               text: root.icon
               color: root.barForeground
               font.family: Style.font.family
@@ -358,8 +457,8 @@ Panel {
               anchors.verticalCenter: parent.verticalCenter
             }
 
-            Text {
-              text: Strings.t("barTooltip")
+            PlainText {
+              text: strings.t("barTooltip")
               color: root.barForeground
               font.family: Style.font.family
               font.pixelSize: Style.font.title
@@ -373,7 +472,7 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             iconText: "\uf059" // nf-fa-question-circle
-            tooltipText: root.showHelp ? Strings.t("hideShortcutsTooltip") : Strings.t("shortcutsTooltip")
+            tooltipText: root.showHelp ? strings.t("hideShortcutsTooltip") : strings.t("shortcutsTooltip")
             foreground: root.barForeground
             onClicked: root.showHelp = !root.showHelp
           }
@@ -387,7 +486,7 @@ Panel {
           id: searchField
           width: parent.width
           foreground: root.barForeground
-          placeholderText: Strings.t("searchPlaceholder")
+          placeholderText: strings.t("searchPlaceholder")
           text: root.query
           // Hide the blinking caret while frozen (a result selected) —
           // otherwise the field still looks editable even though typing
@@ -398,7 +497,15 @@ Panel {
             root.selectedIndex = -1
             root.scheduleSearch()
           }
+          TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onPressedChanged: if (pressed) root.selectedIndex = -1
+          }
           Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+              event.accepted = false
+              return
+            }
             if (event.key === Qt.Key_Escape) {
               root.close()
               event.accepted = true
@@ -448,38 +555,38 @@ Panel {
           }
         }
 
-        Text {
-          visible: root.query.length > 0 && root.query.replace(/^\s+|\s+$/g, "").length < 2
+        PlainText {
+          visible: root.query.length > 0 && root.normalizeQuery(root.query).length < 2
           width: parent.width
-          text: Strings.t("minChars")
+          text: strings.t("minChars")
           color: Qt.darker(root.barForeground, 1.55)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
         }
 
-        Text {
-          visible: root.searching
+        PlainText {
+          visible: root.searching && resultsModel.count === 0
           width: parent.width
-          text: Strings.t("searching")
+          text: strings.t("searching")
           color: Qt.darker(root.barForeground, 1.55)
           font.family: Style.font.family
           font.pixelSize: Style.font.body
         }
 
-        Text {
-          visible: !root.searching && root.errorText !== ""
+        PlainText {
+          visible: !root.searching && root.errorKey !== ""
           width: parent.width
-          text: root.errorText
-          color: Color.urgent
+          text: root.errorKey !== "" ? strings.t(root.errorKey) : ""
+          color: Commons.Color.urgent
           wrapMode: Text.WordWrap
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
         }
 
-        Text {
+        PlainText {
           visible: root.showHelp
           width: parent.width
-          text: Strings.t("hint")
+          text: strings.t("hint")
           color: Qt.darker(root.barForeground, 1.55)
           wrapMode: Text.WordWrap
           font.family: Style.font.family
@@ -489,24 +596,20 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(6)
-          visible: !root.searching && root.results.length > 0
+          visible: resultsModel.count > 0
 
           Repeater {
-            model: root.results
+            model: resultsModel
             ResultRow {
-              required property var modelData
-              required property int index
               width: parent.width
-              item: modelData
-              rowIndex: index
             }
           }
         }
 
         Button {
-          visible: !root.searching && root.results.length > 0
+          visible: resultsModel.count > 0
           width: parent.width
-          text: Strings.t("moreResults")
+          text: strings.t("moreResults")
           foreground: root.barForeground
           fontFamily: Style.font.family
           fontSize: Style.font.caption
@@ -522,10 +625,22 @@ Panel {
 
   component ResultRow: Item {
     id: row
-    property var item: null
-    property int rowIndex: -1
-    readonly property bool selected: rowIndex === root.selectedIndex
-    readonly property string yearLabel: row.item ? root.startYear(row.item.Year) : ""
+    required property string title
+    required property string year
+    required property string imdbID
+    required property string posterUrl
+    required property string mediaTypeKey
+    required property string mediaTypeFallback
+    required property int index
+
+    readonly property bool selected: row.index === root.selectedIndex
+    readonly property string yearLabel: root.startYear(row.year)
+    readonly property string mediaType: row.mediaTypeKey !== "" ? strings.t(row.mediaTypeKey) : row.mediaTypeFallback
+    readonly property string metaLabel: {
+      if (row.yearLabel && row.mediaType) return row.yearLabel + " · " + row.mediaType
+      return row.yearLabel || row.mediaType
+    }
+    readonly property var itemData: ({ title: row.title, year: row.year, imdbID: row.imdbID })
 
     implicitHeight: Math.max(poster.height, textCol.implicitHeight) + Style.space(10)
 
@@ -533,36 +648,41 @@ Panel {
     // into the local cache; empty (no image shown) until then or if the
     // fetch fails.
     property string localPosterPath: ""
+    property bool retriedCacheMiss: false
+    property string __fetchedKey: ""
 
-    function startPosterFetch() {
+    function startPosterFetch(force) {
+      var key = row.imdbID + "|" + row.posterUrl
+      if (!force && key === row.__fetchedKey) return
+      row.__fetchedKey = key
       row.localPosterPath = ""
       posterFetchProc.running = false
-      if (!row.item || !row.item.Poster || row.item.Poster === "N/A") return
-      var outPath = root.posterCachePath(row.item.imdbID)
+      if (!row.imdbID || !row.posterUrl || row.posterUrl === "N/A") return
+      var outPath = root.posterCachePath(row.imdbID)
       // Already proven cached by an earlier fetch this session — skip
       // spawning fetch-poster (a bash+curl process) entirely.
-      if (root.posterCacheKnownGood[row.item.imdbID]) {
+      if (root.posterCacheKnownGood[row.imdbID]) {
         row.localPosterPath = "file://" + outPath
         return
       }
-      posterFetchProc.command = [root.fetchPosterHelper, row.item.Poster, outPath]
+      posterFetchProc.command = [root.fetchPosterHelper, row.posterUrl, outPath]
       posterFetchProc.__outPath = outPath
-      posterFetchProc.__imdbID = row.item.imdbID
+      posterFetchProc.__imdbID = row.imdbID
       posterFetchProc.running = true
     }
 
-    // item: modelData at the call site already assigns a value during
-    // construction, which fires this same onItemChanged — a separate
-    // Component.onCompleted call here was spawning, then immediately
-    // killing and respawning, an identical fetch-poster process per row.
-    onItemChanged: row.startPosterFetch()
+    onImdbIDChanged: {
+      row.retriedCacheMiss = false
+      row.startPosterFetch(false)
+    }
+    onPosterUrlChanged: row.startPosterFetch(false)
 
     Process {
       id: posterFetchProc
       property string __outPath: ""
       property string __imdbID: ""
       onExited: function(exitCode) {
-        if (exitCode === 0) {
+        if (exitCode === 0 && posterFetchProc.__imdbID === row.imdbID) {
           row.localPosterPath = "file://" + posterFetchProc.__outPath
           root.posterCacheKnownGood[posterFetchProc.__imdbID] = true
         }
@@ -572,7 +692,7 @@ Panel {
     Rectangle {
       anchors.fill: parent
       radius: Style.cornerRadius
-      color: row.selected ? Util.alpha(Color.accent, 0.18)
+      color: row.selected ? Util.alpha(Commons.Color.accent, 0.18)
         : mouseArea.containsMouse ? Util.alpha(root.barForeground, 0.08) : "transparent"
     }
 
@@ -591,7 +711,7 @@ Panel {
         visible: posterImg.status !== Image.Ready
       }
 
-      Text {
+      PlainText {
         anchors.centerIn: parent
         text: root.icon
         color: Qt.darker(root.barForeground, 1.55)
@@ -612,6 +732,13 @@ Panel {
         sourceSize.width: poster.width * 2
         sourceSize.height: poster.height * 2
         visible: status === Image.Ready
+        onStatusChanged: {
+          if (status === Image.Error && !row.retriedCacheMiss && row.imdbID && root.posterCacheKnownGood[row.imdbID]) {
+            row.retriedCacheMiss = true
+            delete root.posterCacheKnownGood[row.imdbID]
+            row.startPosterFetch(true)
+          }
+        }
       }
     }
 
@@ -624,10 +751,9 @@ Panel {
       anchors.rightMargin: Style.space(8)
       spacing: Style.space(2)
 
-      Text {
+      PlainText {
         width: parent.width
-        textFormat: Text.PlainText
-        text: row.item ? (row.item.Title + (row.yearLabel ? " (" + row.yearLabel + ")" : "")) : ""
+        text: row.title
         color: root.barForeground
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -637,12 +763,21 @@ Panel {
         maximumLineCount: 2
       }
 
-      Text {
-        readonly property bool justCopied: row.item && row.item.imdbID === root.copiedImdbId
+      PlainText {
+        visible: row.metaLabel !== ""
         width: parent.width
-        textFormat: Text.PlainText
-        text: justCopied ? Strings.t("copied") : (row.item ? root.folderName(row.item) : "")
-        color: justCopied ? Color.accent : Qt.darker(root.barForeground, 1.55)
+        text: row.metaLabel
+        color: Qt.darker(root.barForeground, 1.35)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+
+      PlainText {
+        readonly property bool justCopied: row.imdbID !== "" && row.imdbID === root.copiedImdbId
+        width: parent.width
+        text: justCopied ? strings.t("copied") : root.folderName(row.itemData)
+        color: justCopied ? Commons.Color.accent : Qt.darker(root.barForeground, 1.55)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
         font.bold: justCopied
@@ -657,10 +792,10 @@ Panel {
       acceptedButtons: Qt.LeftButton | Qt.RightButton
       cursorShape: Qt.PointingHandCursor
       onClicked: function(mouse) {
-        if (!row.item) return
-        root.selectedIndex = row.rowIndex
-        if (mouse.button === Qt.RightButton) root.copyFolderName(row.item)
-        else root.openResult(row.item)
+        if (!row.imdbID) return
+        root.selectedIndex = row.index
+        if (mouse.button === Qt.RightButton) root.copyFolderName(row.itemData)
+        else root.openResult(row.itemData)
       }
     }
   }

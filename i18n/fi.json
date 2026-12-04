@@ -1,0 +1,22 @@
+{
+  "barTooltip": "IMDb-haku",
+  "searchPlaceholder": "Hae elokuvia ja sarjoja…",
+  "minChars": "Kirjoita vähintään 2 merkkiä",
+  "searching": "Haetaan…",
+  "noResults": "Ei tuloksia",
+  "searchFailed": "Haku epäonnistui — tarkista verkkoyhteytesi",
+  "hint": "Vasen klikkaus / Enter: avaa IMDb:ssä\nOikea klikkaus / Välilyönti: kopioi kansion nimi\n↓ / ↑: valitse tulos\nEsc: sulje paneeli",
+  "copied": "Kansion nimi kopioitu.",
+  "moreResults": "Avaa hakutulokset IMDb.comissa",
+  "shortcutsTooltip": "Näytä pikanäppäimet",
+  "hideShortcutsTooltip": "Piilota pikanäppäimet",
+  "typeMovie": "Elokuva",
+  "typeTvSeries": "TV-sarja",
+  "typeTvMiniSeries": "Minisarja",
+  "typeTvMovie": "TV-elokuva",
+  "typeTvSpecial": "TV-spesiaali",
+  "typeTvEpisode": "Jakso",
+  "typeShort": "Lyhytelokuva",
+  "typeVideo": "Video",
+  "typeVideoGame": "Videopeli"
+}

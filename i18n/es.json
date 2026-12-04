@@ -1,0 +1,22 @@
+{
+  "barTooltip": "Búsqueda en IMDb",
+  "searchPlaceholder": "Buscar películas y series…",
+  "minChars": "Escribe al menos 2 caracteres",
+  "searching": "Buscando…",
+  "noResults": "Sin resultados",
+  "searchFailed": "Error en la búsqueda — comprueba tu conexión",
+  "hint": "Clic izquierdo / Intro: abrir en IMDb\nClic derecho / Espacio: copiar nombre de carpeta\n↓ / ↑: seleccionar un resultado\nEsc: cerrar el panel",
+  "copied": "Nombre de carpeta copiado.",
+  "moreResults": "Abrir resultados de búsqueda en IMDb.com",
+  "shortcutsTooltip": "Mostrar atajos",
+  "hideShortcutsTooltip": "Ocultar atajos",
+  "typeMovie": "Película",
+  "typeTvSeries": "Serie",
+  "typeTvMiniSeries": "Miniserie",
+  "typeTvMovie": "Telefilme",
+  "typeTvSpecial": "Especial de TV",
+  "typeTvEpisode": "Episodio",
+  "typeShort": "Cortometraje",
+  "typeVideo": "Vídeo",
+  "typeVideoGame": "Videojuego"
+}

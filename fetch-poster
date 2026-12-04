@@ -6,8 +6,12 @@
 # trust whatever a compromised/MITM'd response redirects it to next, or
 # let the response declare its own size.
 set -uo pipefail
+shopt -s nocasematch
 
 max_bytes=102400      # 100KiB: a UX140 thumbnail runs a few KB to ~10KB, so this still leaves ample headroom
+max_dim=1024          # max width or height in pixels
+max_pixels=524288     # 0.5 MP (~2 MiB RGBA) decoded canvas cap
+max_cached_posters=200 # LRU cap on cached poster files in the cache directory
 max_redirects=5
 per_request_timeout=8
 overall_timeout=15
@@ -18,14 +22,139 @@ usage() { echo "usage: $(basename "$0") <url> <output-path>" >&2; exit 2; }
 
 url=$1
 out=$2
-tmp="$out.part"
+cache_dir=$(dirname -- "$out")
 
-# Already cached from an earlier fetch — poster bytes for a given IMDb
-# title/URL don't change, so there's nothing to revalidate.
-[[ -s "$out" ]] && exit 0
+# Verify actual image magic bytes and header dimensions without decoding pixels
+# into memory, blocking spoofed Content-Type payloads (e.g. SVG) and small-byte
+# decompression/pixel bombs before Qt's image decoder ever sees the file.
+validate_image_file() {
+  python3 - "$1" "$max_bytes" "$max_dim" "$max_pixels" <<'PY'
+import os, struct, sys
 
-cleanup() { rm -f "$tmp"; }
+path = sys.argv[1]
+max_bytes = int(sys.argv[2])
+max_dim = int(sys.argv[3])
+max_pixels = int(sys.argv[4])
+
+try:
+    st = os.stat(path)
+except OSError:
+    sys.exit(1)
+
+if st.st_size <= 0 or st.st_size > max_bytes:
+    sys.exit(1)
+
+with open(path, "rb") as f:
+    data = f.read(max_bytes + 1)
+
+if len(data) <= 0 or len(data) > max_bytes:
+    sys.exit(1)
+
+def parse_dimensions(buf):
+    n = len(buf)
+    # PNG
+    if n >= 24 and buf[:8] == b"\x89PNG\r\n\x1a\n" and buf[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", buf[16:24])
+        return "png", w, h
+    # GIF
+    if n >= 10 and buf[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", buf[6:10])
+        return "gif", w, h
+    # WebP
+    if n >= 30 and buf[:4] == b"RIFF" and buf[8:12] == b"WEBP":
+        fourcc = buf[12:16]
+        if fourcc == b"VP8 " and buf[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", buf[26:30])
+            return "webp", w & 0x3FFF, h & 0x3FFF
+        if fourcc == b"VP8L" and buf[20] == 0x2F:
+            b0, b1, b2, b3 = buf[21:25]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return "webp", w, h
+        if fourcc == b"VP8X":
+            w = 1 + int.from_bytes(buf[24:27], "little")
+            h = 1 + int.from_bytes(buf[27:30], "little")
+            return "webp", w, h
+        return None
+    # JPEG
+    if n >= 4 and buf[:2] == b"\xff\xd8":
+        i = 2
+        sof_markers = {
+            0xC0, 0xC1, 0xC2, 0xC3,
+            0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB,
+            0xCD, 0xCE, 0xCF,
+        }
+        while i < n:
+            while i < n and buf[i] != 0xFF:
+                i += 1
+            while i < n and buf[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = buf[i]
+            i += 1
+            if marker == 0xD9 or marker == 0xDA:
+                break
+            if marker == 0x01 or (0xD0 <= marker <= 0xD8):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", buf[i:i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in sof_markers:
+                if seg_len < 7:
+                    return None
+                h, w = struct.unpack(">HH", buf[i + 3:i + 7])
+                return "jpeg", w, h
+            i += seg_len
+        return None
+    return None
+
+parsed = parse_dimensions(data)
+if parsed is None:
+    sys.exit(1)
+
+fmt, w, h = parsed
+if w <= 0 or h <= 0 or w > max_dim or h > max_dim or (w * h) > max_pixels:
+    sys.exit(1)
+
+sys.exit(0)
+PY
+}
+
+# Already cached from an earlier fetch — verify format and dimensions before
+# trusting the cached file (evict and re-fetch if invalid or oversized), and
+# refresh mtime so active posters stay at the top of the LRU cache.
+if [[ -s "$out" ]]; then
+  if validate_image_file "$out"; then
+    touch -- "$out" 2>/dev/null || true
+    exit 0
+  fi
+  rm -f -- "$out"
+fi
+
+if ! mkdir -p -- "$cache_dir"; then
+  echo "fetch-poster: failed to create cache directory: $cache_dir" >&2
+  exit 1
+fi
+tmp=$(mktemp "${out}.part.XXXXXX") || exit 1
+
+cleanup() { rm -f -- "$tmp"; }
 trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+prune_cache() {
+  local dir=$1
+  local count=0 f
+  while IFS= read -r f; do
+    count=$((count + 1))
+    if (( count > max_cached_posters )); then
+      rm -f -- "$f"
+    fi
+  done < <(find "$dir" -maxdepth 1 -type f -name '*.jpg' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+}
 
 start_ts=$(date +%s)
 redirect_count=0
@@ -41,7 +170,7 @@ while :; do
     exit 1
   fi
 
-  rm -f "$tmp"
+  : > "$tmp"
   # -D- dumps response headers to stdout (captured below); -o writes the
   # body to $tmp. --max-filesize enforces the byte cap against the actual
   # downloaded bytes as they arrive, not just a declared Content-Length,
@@ -50,11 +179,12 @@ while :; do
   # handled manually below so its target host can be revalidated before
   # it's ever requested.
   headers=$(curl -sS \
+    -g \
     --max-time "$per_request_timeout" \
     --max-filesize "$max_bytes" \
     --max-redirs 0 \
     -D - -o "$tmp" \
-    "$url")
+    -- "$url")
   status=$?
 
   if [[ $status -ne 0 ]]; then
@@ -62,17 +192,16 @@ while :; do
     exit 1
   fi
 
-  # One awk pass over the headers extracts the status code, Location, and
-  # Content-Type together (values read back via `read`, never `eval`'d, so
-  # an attacker-controlled header value can't run as shell code) — a
-  # separate printf|awk and printf|tr|awk pipeline per field here ran once
-  # per redirect hop (up to max_redirects) on every poster fetch.
+  # One awk pass over the headers extracts the final response block's status
+  # code, Location, and Content-Type (resetting on each HTTP/... status line
+  # so proxy CONNECT or 100 Continue preambles don't shadow the real response;
+  # values read back via `read`, never `eval`'d).
   { read -r code; read -r location; read -r content_type; } < <(
     printf '%s\n' "$headers" | tr -d '\r' | awk '
-      NR==1                           { print $2; next }
+      /^HTTP\/[0-9.]+[ \t]+[0-9]+/    { code = $2; loc = ""; ct = ""; next }
       tolower($0) ~ /^location:/      { sub(/^[^:]*:[ \t]*/, ""); loc = $0 }
       tolower($0) ~ /^content-type:/  { sub(/^[^:]*:[ \t]*/, ""); ct = tolower($0) }
-      END                             { print loc; print ct }
+      END                             { print code; print loc; print ct }
     '
   )
 
@@ -95,19 +224,27 @@ while :; do
       ;;
     200)
       case "$content_type" in
-        image/*) ;;
+        image/jpeg*|image/png*|image/webp*|image/gif*) ;;
         *)
           echo "fetch-poster: unexpected content-type: $content_type" >&2
           exit 1
           ;;
       esac
       size=$(stat -c%s "$tmp" 2>/dev/null || wc -c <"$tmp")
-      if (( size > max_bytes )); then
-        echo "fetch-poster: response exceeded byte cap" >&2
+      if (( size <= 0 || size > max_bytes )); then
+        echo "fetch-poster: invalid response size ($size bytes)" >&2
         exit 1
       fi
-      mv "$tmp" "$out"
+      if ! validate_image_file "$tmp"; then
+        echo "fetch-poster: invalid image format or decoded dimensions exceed limit" >&2
+        exit 1
+      fi
+      if ! mv -- "$tmp" "$out"; then
+        echo "fetch-poster: failed to move temp file into place" >&2
+        exit 1
+      fi
       trap - EXIT
+      prune_cache "$cache_dir"
       exit 0
       ;;
     *)
