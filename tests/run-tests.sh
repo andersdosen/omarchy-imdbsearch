@@ -9,12 +9,20 @@ fail=0
 ok()   { pass=$((pass + 1)); printf 'PASS: %s\n' "$1"; }
 bad()  { fail=$((fail + 1)); printf 'FAIL: %s\n' "$1" >&2; }
 
-# 1. Shell syntax checks
+# 1. Shell syntax & curl hardening checks
 for script in fetch-suggest fetch-poster; do
   if bash -n "$root/$script"; then
     ok "$script bash syntax"
   else
     bad "$script bash syntax"
+  fi
+  if grep -Eq 'curl[[:space:]]+-q\b' "$root/$script" \
+    && grep -Fq -- '--no-location' "$root/$script" \
+    && grep -Fq -- '--max-redirs 0' "$root/$script" \
+    && grep -Fq -- "--proto '=https'" "$root/$script"; then
+    ok "$script disables curlrc and redirects with HTTPS-only curl flags"
+  else
+    bad "$script missing required curl hardening flags (-q, --no-location, --max-redirs 0, --proto '=https')"
   fi
 done
 

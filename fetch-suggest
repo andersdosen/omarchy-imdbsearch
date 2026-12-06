@@ -26,13 +26,19 @@ cleanup() { rm -f -- "$tmp" "$header_file"; }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-# --max-filesize bounds wire/compressed transfer size when declared upfront;
-# piping through `head -c` bounds the decoded bytes written to $tmp regardless
-# of compression ratio or chunked transfer encoding, protecting against
-# decompression bombs. Redirects are not followed (no -L): the URL is built
-# from a fixed, known host, so any redirect is rejected by the status check.
-curl -sS \
+# -q (must be the first argument) ignores ~/.curlrc so user curl defaults
+# cannot weaken TLS verification or enable redirects. --proto/--proto-redir
+# and --no-location --max-redirs 0 ensure only HTTPS is used and redirects
+# are never followed. --max-filesize bounds wire/compressed transfer size
+# when declared upfront; piping through `head -c` bounds decoded bytes
+# written to $tmp regardless of compression ratio or chunked encoding.
+curl -q \
+  -sS \
   -g \
+  --proto '=https' \
+  --proto-redir '=https' \
+  --no-location \
+  --max-redirs 0 \
   --compressed \
   --max-time "$timeout" \
   --max-filesize "$max_bytes" \

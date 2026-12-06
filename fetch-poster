@@ -171,18 +171,22 @@ while :; do
   fi
 
   : > "$tmp"
+  # -q (must be the first argument) ignores ~/.curlrc so user curl defaults
+  # cannot weaken TLS verification or enable automatic redirect following.
   # -D- dumps response headers to stdout (captured below); -o writes the
   # body to $tmp. --max-filesize enforces the byte cap against the actual
-  # downloaded bytes as they arrive, not just a declared Content-Length,
-  # so a server that lies about (or omits) its size is still bounded.
-  # --max-redirs 0 disables curl's own redirect following: each hop is
-  # handled manually below so its target host can be revalidated before
-  # it's ever requested.
-  headers=$(curl -sS \
+  # downloaded bytes as they arrive, not just a declared Content-Length.
+  # --no-location --max-redirs 0 disables curl's own redirect following so
+  # each hop is handled manually below and revalidated before being requested.
+  headers=$(curl -q \
+    -sS \
     -g \
+    --proto '=https' \
+    --proto-redir '=https' \
+    --no-location \
+    --max-redirs 0 \
     --max-time "$per_request_timeout" \
     --max-filesize "$max_bytes" \
-    --max-redirs 0 \
     -D - -o "$tmp" \
     -- "$url")
   status=$?
